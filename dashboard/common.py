@@ -1,6 +1,7 @@
 """Shared Streamlit helpers: page setup, cached data access, formatting, navigation."""
 from __future__ import annotations
 
+import html
 import json
 
 import numpy as np
@@ -121,6 +122,22 @@ hr {border-color: var(--line) !important;}
 .lrow .nm {flex:1; min-width:0;}
 .lrow .nm .a {font-size:.86rem; font-weight:600; color:var(--ink); line-height:1.25; overflow-wrap:break-word;}
 .lrow .nm .b {font-size:.72rem; color:var(--muted); line-height:1.3; margin-top:1px;}
+/* rows that open to show the companies behind the move */
+.ldet {border-top: 1px solid #f2f0f8;}
+.ldet:first-of-type {border-top: none;}
+.ldet > summary {list-style: none; cursor: pointer; border-radius: 10px;}
+.ldet > summary::-webkit-details-marker {display: none;}
+.ldet > summary:hover {background: #faf9fe;}
+.ldet > summary .lrow {border-top: none;}
+.chev {color: var(--violet); font-size: 1rem; font-weight: 700; width: 14px; transition: transform .15s; flex: none;}
+.ldet[open] .chev {transform: rotate(90deg);}
+.drv {margin: 0 4px 10px 38px; padding: 8px 10px; background: #faf9fe; border: 1px solid #efedf7; border-radius: 12px;}
+.drv .dh {font-size: .72rem; color: var(--muted); margin-bottom: 4px;}
+.drv .dr {display: flex; align-items: center; gap: 8px; padding: 4px 0; border-top: 1px dashed #ebe8f5;}
+.drv .dr:first-of-type {border-top: none;}
+.drv .dn_ {flex: 1; min-width: 0; font-size: .8rem; font-weight: 600; color: var(--ink); line-height: 1.25;}
+.drv .dn_ span {display: block; font-size: .7rem; font-weight: 400; color: var(--muted);}
+.drv .pts {font-size: .7rem; color: var(--muted); white-space: nowrap; min-width: 64px; text-align: right;}
 .val {font-size:.8rem; font-weight:700; padding:3px 8px; border-radius:8px; white-space:nowrap;}
 .val.up {background: var(--aqua-soft); color: #0d7a55;}
 .val.dn {background: var(--coral-soft); color: #b83434;}
@@ -222,15 +239,59 @@ def tone(x) -> str:
 
 
 def list_card(title: str, rows: list[dict], icon: str = "★", accent: str = "v", empty: str = "Nothing to show.") -> str:
-    """HTML card with ranked rows. row: rank, name, sub, value, tone ('up'/'dn'/'nt')."""
+    """HTML card with ranked rows. row: rank, name, sub, value, tone ('up'/'dn'/'nt') and optional
+    detail (HTML): the row then opens like a dropdown to show it."""
     pill_bg = {"v": "var(--violet-soft)", "g": "var(--aqua-soft)", "r": "var(--coral-soft)", "a": "var(--amber-soft)"}[accent]
-    body = "".join(
-        f"<div class='lrow'><div class='rk'>{r.get('rank', '')}</div><div class='nm'><div class='a'>{r['name']}</div>"
-        f"<div class='b'>{r.get('sub', '')}</div></div>"
-        + (f"<span class='val {r.get('tone', 'nt')}'>{r['value']}</span>" if r.get("value") else "") + "</div>"
-        for r in rows) or f"<div class='empty'>{empty}</div>"
+
+    def one(r: dict) -> str:
+        row = (f"<div class='lrow'>" + ("<span class='chev'>▸</span>" if r.get("detail") else "")
+               + f"<div class='rk'>{r.get('rank', '')}</div><div class='nm'><div class='a'>{r['name']}</div>"
+               f"<div class='b'>{r.get('sub', '')}</div></div>"
+               + (f"<span class='val {r.get('tone', 'nt')}'>{r['value']}</span>" if r.get("value") else "") + "</div>")
+        if not r.get("detail"):
+            return row
+        return f"<details class='ldet'><summary>{row}</summary><div class='drv'>{r['detail']}</div></details>"
+
+    body = "".join(one(r) for r in rows) or f"<div class='empty'>{empty}</div>"
     return (f"<div class='lcard'><div class='hd'><span class='pill' style='background:{pill_bg}'>{icon}</span>{title}</div>"
             f"{body}</div>")
+
+
+def group_members() -> pd.DataFrame:
+    """One row per (level, entity_id, company) for the companies that count toward a group's
+    performance (settings → membership.include_types), with each company's trailing returns."""
+    include = config.settings()["membership"]["include_types"]
+    cls = classifications()
+    cls = cls[cls["classification_type"].isin(include)]
+    rets = companies()[["nse_symbol", "market_cap_category"] + [f"return_{p}" for p in ("1w", "1m", "3m", "6m", "1y")]]
+    sub = cls[["subsector_id", "nse_symbol", "company_name"]].rename(columns={"subsector_id": "entity_id"}).assign(level="subsector")
+    sec = (cls[["sector_id", "nse_symbol", "company_name"]].rename(columns={"sector_id": "entity_id"})
+           .drop_duplicates(["entity_id", "nse_symbol"]).assign(level="sector"))
+    return pd.concat([sub, sec], ignore_index=True).merge(rets, on="nse_symbol", how="left")
+
+
+def drivers(members: pd.DataFrame, level: str, entity_id: str, period: str, direction: str, n: int = 5) -> str:
+    """HTML list of the companies behind a group's move over `period`.
+
+    direction 'up' lists the biggest gainers, 'down' the biggest decliners. Group returns are
+    equal-weighted, so a stock's contribution is about its return ÷ the number of priced stocks."""
+    col = f"return_{period}"
+    g = members[(members["level"] == level) & (members["entity_id"] == entity_id)].dropna(subset=[col])
+    if g.empty:
+        return "<div class='dh'>No priced companies in this group yet.</div>"
+    k, up = len(g), int((g[col] > 0).sum())
+    lab = PERIOD_LABEL.get(period, period)
+    top = g.sort_values(col, ascending=(direction == "down")).head(n)
+    what = (f"All {k}, " + ("best first" if direction == "up" else "worst first")) if k <= n else (
+        "Biggest gainers" if direction == "up" else "Biggest decliners")
+    head = f"<div class='dh'>{up} of {k} stocks rose over {lab} · {what}</div>"
+    rows = "".join(
+        f"<div class='dr'><div class='dn_'>{html.escape(str(r.company_name))}"
+        f"<span>{html.escape(str(r.nse_symbol))}" + (f" · {r.market_cap_category} cap" if isinstance(r.market_cap_category, str) else "")
+        + f"</span></div><span class='pts' title='Share of the group return (equal-weighted)'>{getattr(r, col) / k * 100:+.1f} pts</span>"
+        f"<span class='val {tone(getattr(r, col))}'>{pct(getattr(r, col))}</span></div>"
+        for r in top.itertuples())
+    return head + rows
 
 
 # ----------------------------------------------------------------------------- data access

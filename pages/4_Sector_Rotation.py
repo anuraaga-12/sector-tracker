@@ -87,29 +87,37 @@ def _safe(f, r):
         return ""
 
 
-def _rows(df, rank, sub, value, tone):
-    return [{"rank": _safe(rank, r), "name": r.name, "sub": _safe(sub, r), "value": _safe(value, r), "tone": _safe(tone, r)}
+mem = C.group_members()
+
+
+def _rows(df, rank, sub, value, tone, period, direction):
+    """direction: 'up' / 'down', or a function of the row (e.g. follow the sign of its return)."""
+    return [{"rank": _safe(rank, r), "name": r.name, "sub": _safe(sub, r), "value": _safe(value, r), "tone": _safe(tone, r),
+             "detail": C.drivers(mem, level, r.entity_id, period, direction(r) if callable(direction) else direction)}
             for r in df.itertuples()]
 
 
 cards = [
     C.list_card("Leading 3 months ago", _rows(lead_3m, lambda r: int(r.rank_3m_ago), lambda r: f"#{int(r.rank_3m_ago)} then → #{int(r.rank_now)} now",
-                                              lambda r: f"now #{int(r.rank_now)}", lambda r: "up" if r.rank_now <= r.rank_3m_ago else "dn"),
+                                              lambda r: f"now #{int(r.rank_now)}", lambda r: "up" if r.rank_now <= r.rank_3m_ago else "dn",
+                                              "3m", lambda r: "down" if r.ew_3m < 0 else "up"),
                 icon="⏪", accent="v", empty="None flagged."),
     C.list_card("Leading now", _rows(lead_now, lambda r: int(r.rank_now), lambda r: f"Momentum score {r.score:.0f}",
-                                     lambda r: f"{r.score:.0f}", lambda r: "up"),
+                                     lambda r: f"{r.score:.0f}", lambda r: "up", "3m", "up"),
                 icon="🏆", accent="g", empty="None flagged."),
     C.list_card("Losing momentum", _rows(losing, lambda r: "▼", lambda r: f"Score {r.score:.0f} (1M ago {r.score_1m_ago:.0f})",
-                                         lambda r: f"Δ {r.d_score_1m:+.0f}", lambda r: "dn"),
+                                         lambda r: f"Δ {r.d_score_1m:+.0f}", lambda r: "dn", "1m", "down"),
                 icon="📉", accent="r", empty="None flagged."),
     C.list_card("Early signs of strength", _rows(early, lambda r: "▲", lambda r: f"Was #{int(r.rank_3m_ago)} three months ago",
-                                                 lambda r: f"Δ {r.d_score_1m:+.0f}", lambda r: "up"),
+                                                 lambda r: f"Δ {r.d_score_1m:+.0f}", lambda r: "up", "1m", "up"),
                 icon="🌱", accent="a", empty="None flagged."),
 ]
 for pair in (cards[:2], cards[2:]):
-    for col, html in zip(st.columns(2, gap="medium"), pair):
-        col.markdown(html, unsafe_allow_html=True)
+    for col, card in zip(st.columns(2, gap="medium"), pair):
+        col.markdown(card, unsafe_allow_html=True)
     st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
+st.caption("▸ Click any row to see the companies behind it: 3-month movers for the leaders, 1-month movers for "
+           "groups losing or gaining momentum. **pts** = the stock's share of the group's equal-weighted return.")
 
 # --------------------------------------------------------------------------- leaderboard
 st.subheader("Leaderboard")

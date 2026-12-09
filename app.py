@@ -56,28 +56,41 @@ def _flagged(df, flag):
 # --------------------------------------------------------------------------- headline lists
 w = _flagged(ranked_sub, "Weakening momentum").sort_values("momentum_score").head(5)
 e = pd.concat([_flagged(ranked_sub, "Early strength"), _flagged(ranked_sub, "Small caps leading")]).drop_duplicates("entity_id")
+mem = C.group_members()
+
+
+def _why(level: str, period: str, direction: str):
+    return lambda r: C.drivers(mem, level, r.entity_id, period, direction)
+
+
 cards = [
     C.list_card("Leading sectors · 3M", [
         {"rank": int(r.rank), "name": r.name, "sub": f"Momentum score {r.momentum_score:.0f}",
-         "value": C.pct(r.ew_3m), "tone": C.tone(r.ew_3m)} for r in ranked_sec.head(5).itertuples()],
+         "value": C.pct(r.ew_3m), "tone": C.tone(r.ew_3m), "detail": _why("sector", "3m", "up")(r)}
+        for r in ranked_sec.head(5).itertuples()],
         icon="🏆", accent="v"),
     C.list_card("Leading sub-sectors · 3M", [
         {"rank": int(r.rank), "name": r.name, "sub": r.sector_name,
-         "value": C.pct(r.ew_3m), "tone": C.tone(r.ew_3m)} for r in ranked_sub.head(5).itertuples()],
+         "value": C.pct(r.ew_3m), "tone": C.tone(r.ew_3m), "detail": _why("subsector", "3m", "up")(r)}
+        for r in ranked_sub.head(5).itertuples()],
         icon="🚀", accent="g"),
     C.list_card("Weakening · 1M", [
         {"rank": "▼", "name": r.name, "sub": f"{r.sector_name} · score {r.momentum_score:.0f}",
-         "value": C.pct(r.ew_1m), "tone": C.tone(r.ew_1m)} for r in w.itertuples()],
+         "value": C.pct(r.ew_1m), "tone": C.tone(r.ew_1m), "detail": _why("subsector", "1m", "down")(r)}
+        for r in w.itertuples()],
         icon="📉", accent="r", empty="No sub-sector lost ≥ the configured score drop over 1M."),
     C.list_card("Emerging momentum · 1M", [
         {"rank": "▲", "name": r.name, "sub": r.flags.replace("|", " · "),
-         "value": C.pct(r.ew_1m), "tone": C.tone(r.ew_1m)} for r in e.head(5).itertuples()],
+         "value": C.pct(r.ew_1m), "tone": C.tone(r.ew_1m), "detail": _why("subsector", "1m", "up")(r)}
+        for r in e.head(5).itertuples()],
         icon="🌱", accent="a", empty="No early-strength or small-cap-led themes flagged right now."),
 ]
 for pair in (cards[:2], cards[2:]):
-    for col, html in zip(st.columns(2, gap="medium"), pair):
-        col.markdown(html, unsafe_allow_html=True)
+    for col, card in zip(st.columns(2, gap="medium"), pair):
+        col.markdown(card, unsafe_allow_html=True)
     st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
+st.caption("▸ Click any row to see the companies behind the move. **pts** = the stock's share of the group's "
+           "equal-weighted return (its return ÷ the number of stocks in the group).")
 
 st.divider()
 
