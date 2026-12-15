@@ -26,6 +26,13 @@ if nav.empty and hold.empty:
     st.info("No mutual-fund data yet. It is downloaded by the daily refresh (`python -m tracker.refresh funds`).")
     st.stop()
 
+due = F.latest_due_month_end()
+if latest_hold and pd.Timestamp(latest_hold) < due:
+    st.warning(f"**{due:%B %Y} holdings are overdue.** Fund houses publish month-end portfolios within about "
+               f"10 days, but the open archive this page reads them from has not added {due:%B} yet, so holdings, "
+               f"buys and sells are still as of {C._fmt_date(latest_hold)}. They will appear automatically on the "
+               "first evening refresh after the archive updates. NAVs and returns are current.", icon="⏳")
+
 # --------------------------------------------------------------------------- category
 cats = list(dict.fromkeys(meta["category"]))
 cat = st.radio("Fund category", cats, horizontal=True, label_visibility="collapsed")

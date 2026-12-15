@@ -136,3 +136,10 @@ def test_fund_page_renders_on_fixture(fake_sources):
     code = PAGE_DRIVER.format(stubs=ROOT / "tests" / "stubs", root=ROOT, tmp=tmp)
     res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=600)
     assert res.returncode == 0 and "OK" in res.stdout, res.stdout[-3000:] + res.stderr[-3000:]
+
+
+@pytest.mark.parametrize("today, due", [("2026-12-15", "2026-11-30"), ("2026-12-12", "2026-11-30"),
+                                        ("2026-12-11", "2026-10-31"), ("2026-12-01", "2026-10-31"),
+                                        ("2027-01-31", "2026-12-31"), ("2027-03-13", "2027-02-28")])
+def test_latest_due_month_end(today, due):
+    assert F.latest_due_month_end(pd.Timestamp(today).date()) == pd.Timestamp(due)

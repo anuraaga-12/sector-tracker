@@ -160,6 +160,18 @@ NAV_PERIODS = {"1m": (pd.DateOffset(months=1), None), "3m": (pd.DateOffset(month
 CASH_TYPES = {"cash", "money_market", "fund_unit", "debt"}
 
 
+DISCLOSURE_GRACE_DAYS = 12   # SEBI: month-end portfolios within 10 days, plus a little slack
+
+
+def latest_due_month_end(today: date | None = None) -> pd.Timestamp:
+    """The most recent month-end whose portfolio disclosure should be public by `today`."""
+    t = pd.Timestamp(today or date.today())
+    m = (t - pd.Timedelta(days=DISCLOSURE_GRACE_DAYS)) + pd.offsets.MonthEnd(0)
+    if m + pd.Timedelta(days=DISCLOSURE_GRACE_DAYS) > t:
+        m = m - pd.offsets.MonthEnd(1)
+    return m.normalize()
+
+
 def nav_returns(nav: pd.DataFrame) -> pd.DataFrame:
     """Point-to-point NAV returns per scheme (columns of ``nav``) on calendar periods; 3Y / 5Y annualised.
     A period is blank when the scheme's history doesn't reach back that far."""
