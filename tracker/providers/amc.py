@@ -158,6 +158,50 @@ def _axis(m: pd.Timestamp) -> list[str]:
     return out
 
 
+def _get_json(url: str):
+    import json
+    raw = _get(url)
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def _franklin(m: pd.Timestamp) -> list[str]:
+    d = _get_json("https://www.franklintempletonindia.com/api/literature/v1/responseLitJson?type=report") or {}
+    for item in d.get("FirstDropDown") or []:
+        if item.get("id") == "MONTHLY-PORTFOLIO-DSCLR":
+            hrefs = [str(r.get("literatureHref") or "") for r in (item.get("dataRecords") or {}).get("linkdata") or []]
+            return [h if h.startswith("http") else "https://www.franklintempletonindia.com/download/" + h.lstrip("/")
+                    for h in hrefs if h]
+    return []
+
+
+def _invesco(m: pd.Timestamp) -> list[str]:
+    rows = _get_json(f"https://invescomutualfund.com/api/CompleteMonthlyHoldings?year={m.year}&classification=equity") or []
+    field = MONTHS[m.month - 1][:3].title() + "Url"
+    return [r[field] for r in rows if isinstance(r, dict) and r.get(field)]
+
+
+def _motilal(m: pd.Timestamp) -> list[str]:
+    d = _get_json("https://www.motilaloswalmf.com/content/aem-cloud-dept-backend-motilal-oswal/api/search-documents.json"
+                  "?year=&category=month%20end%20portfolio&month=&type=mf") or {}
+    month = re.compile(rf"scheme portfolio details\s+{MONTHS[m.month - 1]}\s*{m.year}", re.I)   # Oct 2026 was "October 20261"
+    return ["https://www.motilaloswalmf.com" + str(r.get("path")) for r in d.get("results") or []
+            if month.search(str(r.get("path")))]
+
+
+def _absl(m: pd.Timestamp) -> list[str]:
+    from urllib.parse import urlencode
+    q = urlencode({"id": "3ccab227-9de5-4494-b78d-2b4f7c0c054a", "month": "March", "year": str(m.year),
+                   "ctype": "/sitecore/content/Root/BSL/Library/Lists/FAQ/Customer Types/Individual"})
+    d = _get_json(f"https://mutualfund.adityabirlacapital.com/postlogin/CustomApi/Resources/FactsheetAccordionById?{q}") or {}
+    # the CDN host behind the links often doesn't resolve; the main site serves the same path
+    return [str(r.get("pdfUrl")).replace("://abcscprod.azureedge.net/", "://mutualfund.adityabirlacapital.com/")
+            for r in d.get("AccordionList") or []
+            if r.get("pdfUrl") and re.search(r"monthly", str(r.get("ResourceLink")), re.I)]
+
+
 MONTHLY = r"month"
 NOT_MONTHLY = r"fortnight|half|annual|risk|debt|factsheet|\bter\b|yield|potential"
 
@@ -169,6 +213,10 @@ SOURCES: dict[str, dict] = {
     "icici": {"match": r"^ICICI", "list": _icici},
     "quant": {"match": r"^quant ", "list": _quant, "own_dates": True},
     "axis": {"match": r"^Axis ", "list": _axis},
+    "franklin": {"match": r"^Franklin", "list": _franklin},
+    "invesco": {"match": r"^Invesco", "list": _invesco, "own_dates": True},    # one link per month field
+    "motilal": {"match": r"^Motilal", "list": _motilal, "own_dates": True},
+    "absl": {"match": r"^Aditya Birla", "list": _absl},
     "dsp": {"match": r"^DSP ", "page": "https://www.dspim.com/about-us/mandatory-disclosure/portfolio-disclosures",
             "include": r"month-?end", "exclude": NOT_MONTHLY},
     "nippon": {"match": r"^Nippon", "page": "https://mf.nipponindiaim.com/investor-service/downloads/factsheet-portfolio-and-other-disclosures",
@@ -328,7 +376,7 @@ def _title_near(rows: list[list], start: int, stop: int) -> str:
         if m and len(m.group(1)) > 3:
             return m.group(1)
     for t in texts:
-        if re.search(r"\bfund\b|\bscheme\b|\bplan\b", t, re.I) and not re.search(r"mutual fund$|^mutual fund", t.strip(), re.I):
+        if re.search(r"\bfund\b|\bscheme\b|\bplan\b", t, re.I) and not re.search(r"mutual fund\)?$|^mutual fund", t.strip(), re.I):
             return t
     return ""
 
@@ -340,7 +388,13 @@ def _block(rows: list[list], h: dict, start: int, stop: int) -> pd.DataFrame:
         isin = _text(cells[h["isin"]]).upper().replace(" ", "")
         pct = _num(cells[h["pct"]])
         texts = [_text(c) for c in cells if isinstance(c, str) and _text(c) and not ISIN_RE.match(_text(c).upper())]
-        label = _text(cells[h["name"]]) if h["name"] is not None and isinstance(cells[h["name"]], str) else (texts[0] if texts else "")
+        label = (_text(cells[h["name"]]) if h["name"] is not None and isinstance(cells[h["name"]], str) else "") \
+            or (texts[0] if texts else "")
+        shifted = None
+        if pct is None and not ISIN_RE.match(isin) and CASH_LINE.search(label) and not re.search(r"\btotal\b", label, re.I):
+            nums = [_num(c) for c in cells if not isinstance(c, str) and _num(c) is not None]
+            if len(nums) >= 2 and abs(nums[-1]) <= 100:  # e.g. Franklin: "Call, Cash & Other Assets" in merged cells
+                pct, shifted = nums[-1], nums[-2]
         if pct is None:
             if texts and not any(_num(c) is not None for c in cells if not isinstance(c, str)):
                 section = " ".join(texts)[:120]
@@ -364,7 +418,7 @@ def _block(rows: list[list], h: dict, start: int, stop: int) -> pd.DataFrame:
                 if kind in ("cash",):
                     kind = "money_market"
         kind = kind or sec_kind or "cash"
-        value = _num(cells[h["value"]]) if h["value"] is not None else None
+        value = shifted if shifted is not None else (_num(cells[h["value"]]) if h["value"] is not None else None)
         out.append({"holding_type": kind, "instrument": label, "isin": isin if ISIN_RE.match(isin) else None,
                     "industry": _text(cells[h["industry"]]) if h["industry"] is not None else None or None,
                     "section": section, "quantity": _num(cells[h["qty"]]) if h["qty"] is not None else None,

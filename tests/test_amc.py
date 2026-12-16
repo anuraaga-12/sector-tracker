@@ -132,3 +132,16 @@ def test_year_digits_are_not_separators():
     nov = amc._month_re(pd.Timestamp("2026-11-30"))
     assert not nov.search("portfolio-november-2020-26.xlsx".replace("2020-", "2020"))   # "november-202026"
     assert not nov.search("november-2020.xlsx")
+
+
+def test_cash_line_written_in_the_isin_column():
+    """Franklin: ISIN first, and 'Call, Cash & Other Assets' sits in the ISIN column with an empty name cell."""
+    head = ["ISIN Number", "Name of the Instrument", "Industry", "Quantity", "Market Value (Rs. in Lakhs)", "% to Net Assets"]
+    stocks = [[f"INE{i:04d}A0105", f"Company {i} Ltd", "Banks", 100, 9000.0, 9.5] for i in range(10)]
+    rows = [["Franklin India Mid Cap Fund"], head, *stocks, ["Total", "", "", "", 90000.0, 95.0, ""],
+            ["Call, Cash & Other Assets", "", "", "", 5000.0, 5.0, ""], ["Net Assets", "", "", "", 95000.0, 100.0, ""]]
+    df = amc.parse_file("f.xlsx", _xlsx({"FIMICF": rows}))[0][1]
+    assert df["pct_nav"].sum() == pytest.approx(100.0)
+    cash = df[df["isin"].isna()].iloc[0]
+    assert cash["instrument"] == "Call, Cash & Other Assets" and cash["holding_type"] == "cash"
+    assert cash["value_cr"] == pytest.approx(50.0)
