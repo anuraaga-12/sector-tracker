@@ -91,7 +91,12 @@ def refresh_funds(log=print) -> None:
         if c in prev:
             fm[c] = fm[c].where(fm[c] != "", fm["amfi"].map(prev[c]).fillna(""))
 
-    months = mf.monthly_filings()[: int(cfg.get("months", 6))]
+    from .providers import amc
+    n_months = int(cfg.get("months", 6))
+    archive_months = mf.monthly_filings()
+    # month-ends that should be public by now, whether or not the archive has them yet
+    months = sorted(set(archive_months[:n_months]) | {d.strftime("%Y-%m-%d") for d in amc.due_month_ends(n_months)},
+                    reverse=True)[:n_months]
     hold = store.read_table(config.MF_HOLDINGS_FILE)
     if not hold.empty:
         hold["amfi"] = hold["amfi"].astype(str)
@@ -99,7 +104,7 @@ def refresh_funds(log=print) -> None:
     fund_codes = fm.loc[is_fund, "amfi"].tolist()
     wanted = [(m, c) for m in months for c in fund_codes if (m, c) not in have]
     fetched = []
-    if wanted:
+    if any(m in archive_months for m, _ in wanted):     # the 9 MB catalogue only when the archive may help
         lookup = mf.catalogue()
         if not lookup:
             notes.append("holdings catalogue unavailable")
@@ -110,8 +115,8 @@ def refresh_funds(log=print) -> None:
         for m, c in wanted:
             entry = lookup.get(c) or {}
             avail = entry.get("available_as_of")
-            if avail is not None and m not in avail:
-                continue                      # not filed (yet) — don't request
+            if m not in archive_months or (avail is not None and m not in avail):
+                continue                      # not in the archive (yet) — don't request
             pid = fm.loc[fm["amfi"] == c, "portfolio_id"].iloc[0]
             if not pid:
                 continue
@@ -121,6 +126,13 @@ def refresh_funds(log=print) -> None:
             df.insert(0, "amfi", c)
             df.insert(0, "as_of", m)
             fetched.append(df)
+    # ------------------------------------------------------------------ backup: straight from the fund houses
+    got = {(f["as_of"].iloc[0], f["amfi"].iloc[0]) for f in fetched}
+    missing = [(m, c) for m, c in wanted if (m, c) not in got]
+    direct = _fetch_direct(missing, fm, log)
+    if direct:
+        fetched += direct
+        notes.append(f"{len(direct)} read directly from fund houses")
     if fetched:
         hold = pd.concat([hold] + fetched, ignore_index=True) if not hold.empty else pd.concat(fetched, ignore_index=True)
     if not hold.empty:
@@ -153,6 +165,33 @@ def refresh_funds(log=print) -> None:
     log("Mutual funds: " + "; ".join(notes))
 
 
+def _fetch_direct(missing: list[tuple[str, str]], fm: pd.DataFrame, log=print) -> list[pd.DataFrame]:
+    """Holdings the archive doesn't have, read from each fund house's own monthly disclosure.
+    One download per fund house and month; fund houses without a supported public source are skipped."""
+    from .providers import amc
+    info = fm.set_index("amfi")
+    jobs: dict[tuple[str, str], dict[str, str]] = {}
+    for m, c in missing:
+        src = amc.source_for(str(info.at[c, "fund_house"])) if c in info.index else None
+        if src:
+            jobs.setdefault((src, m), {})[c] = info.at[c, "category"]
+    out = []
+    for (src, m), wanted in sorted(jobs.items(), key=lambda kv: kv[0][1], reverse=True):
+        try:
+            found = amc.fetch_month(src, pd.Timestamp(m), wanted)
+        except Exception as e:                     # one fund house's website must never break the refresh
+            log(f"  {src} {m}: {type(e).__name__}")
+            continue
+        for c, df in found.items():
+            df = df.copy()
+            df.insert(0, "amfi", c)
+            df.insert(0, "as_of", m)
+            out.append(df)
+        if found:
+            log(f"  {src} {m}: {len(found)}/{len(wanted)} funds from the fund house's own disclosure")
+    return out
+
+
 # ============================================================================ analytics (used by the dashboard)
 NAV_PERIODS = {"1m": (pd.DateOffset(months=1), None), "3m": (pd.DateOffset(months=3), None),
                "6m": (pd.DateOffset(months=6), None), "1y": (pd.DateOffset(years=1), None),
@@ -165,11 +204,8 @@ DISCLOSURE_GRACE_DAYS = 12   # SEBI: month-end portfolios within 10 days, plus a
 
 def latest_due_month_end(today: date | None = None) -> pd.Timestamp:
     """The most recent month-end whose portfolio disclosure should be public by `today`."""
-    t = pd.Timestamp(today or date.today())
-    m = (t - pd.Timedelta(days=DISCLOSURE_GRACE_DAYS)) + pd.offsets.MonthEnd(0)
-    if m + pd.Timedelta(days=DISCLOSURE_GRACE_DAYS) > t:
-        m = m - pd.offsets.MonthEnd(1)
-    return m.normalize()
+    from .providers import amc
+    return amc.due_month_ends(1, today, DISCLOSURE_GRACE_DAYS)[0]
 
 
 def nav_returns(nav: pd.DataFrame) -> pd.DataFrame:
@@ -280,11 +316,12 @@ def category_flows(hold: pd.DataFrame, codes: list[str], ref: pd.DataFrame) -> t
     value held, the average weight, and how many funds bought in / added / trimmed / exited.
     ``net_value_cr`` estimates money put in (+) or taken out (−) at the latest month-end price."""
     frames, latest = [], None
+    sub = hold[hold["amfi"].isin(codes)]
+    latest = sub["as_of"].max() if not sub.empty else None
     for c in codes:
         f, cur_m, _ = stock_positions(hold, c, ref)
-        if f.empty:
+        if f.empty or cur_m != latest:     # a fund still on an older month would mix two months' activity
             continue
-        latest = max(latest or cur_m, cur_m)
         f["amfi"] = c
         # money in (+) / out (−): quantity change × latest month-end price; an exit uses the previous value
         # held / added / trimmed: value × chg / (1 + chg), with chg already adjusted for splits and bonus issues

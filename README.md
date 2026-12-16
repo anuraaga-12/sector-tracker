@@ -101,7 +101,8 @@ Run `python -m pytest tests/test_seed_and_mcap.py` after edits — it validates 
   and the classification change log start accumulating from your first deployment.
 * Sector benchmark tickers on Yahoo may be missing for some indices; such sectors fall back to Nifty 500 only.
 * Nothing is live: everything is end-of-day.
-* **Fund holdings are monthly** (SEBI disclosure, published ~10 days after month-end) and come via a third-party open
-  archive that parses the fund houses' files; activity is inferred from share-count changes.
+* **Fund holdings are monthly** (SEBI disclosure, published ~10 days after month-end). They come from an open archive
+  when it is current, otherwise straight from the fund houses' websites (10 fund houses supported; sites that refuse
+  automated downloads are not fetched, so those funds wait for the archive). Activity is inferred from share-count changes.
 
 See `docs/` for architecture, schema and data-source details.

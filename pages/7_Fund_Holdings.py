@@ -14,24 +14,22 @@ D = C.mf_data()
 meta, nav, hold, ref = D["funds"], D["nav"], D["holdings"], D["ref"]
 
 latest_hold = hold["as_of"].max() if not hold.empty else None
+fund_codes_all = meta.loc[meta["role"] == "fund", "amfi"].tolist()
+fund_latest = hold.groupby("amfi")["as_of"].max().reindex(fund_codes_all) if not hold.empty else pd.Series(dtype=str)
+n_current = int((fund_latest == latest_hold).sum()) if latest_hold else 0
 C.hero("Mutual Fund Holdings",
        "What the largest small, mid and flexi cap funds own, what they bought and sold last month, and how they "
        "have performed against their index. Direct-plan NAVs; holdings from each fund house's monthly SEBI disclosure.",
        icon="💼",
-       chips=[(f"🗂️ Holdings as of {C._fmt_date(latest_hold)}", "v") if latest_hold else ("🗂️ No holdings yet", "a"),
+       chips=[(f"🗂️ Holdings as of {C._fmt_date(latest_hold)}"
+               + (f" · {n_current} of {len(fund_codes_all)} funds" if n_current < len(fund_codes_all) else ""), "v")
+              if latest_hold else ("🗂️ No holdings yet", "a"),
               (f"📈 NAV as of {C._fmt_date(nav.index.max())}", "") if not nav.empty else ("📈 No NAVs yet", "a"),
               (f"💼 {int((meta['role'] == 'fund').sum())} funds · 3 categories", "")])
 
 if nav.empty and hold.empty:
     st.info("No mutual-fund data yet. It is downloaded by the daily refresh (`python -m tracker.refresh funds`).")
     st.stop()
-
-due = F.latest_due_month_end()
-if latest_hold and pd.Timestamp(latest_hold) < due:
-    st.warning(f"**{due:%B %Y} holdings are overdue.** Fund houses publish month-end portfolios within about "
-               f"10 days, but the open archive this page reads them from has not added {due:%B} yet, so holdings, "
-               f"buys and sells are still as of {C._fmt_date(latest_hold)}. They will appear automatically on the "
-               "first evening refresh after the archive updates. NAVs and returns are current.", icon="⏳")
 
 # --------------------------------------------------------------------------- category
 cats = list(dict.fromkeys(meta["category"]))
@@ -43,6 +41,17 @@ bench_name = bench_row["name"].iloc[0].replace(" (index fund)", "") if not bench
 fm = m[m["role"] == "fund"].copy()
 codes = fm["amfi"].tolist()
 names = dict(zip(meta["amfi"], meta["name"]))
+
+due = F.latest_due_month_end()
+lag = fund_latest.reindex(codes)
+lag = lag[lag.isna() | (pd.to_datetime(lag) < due)] if latest_hold else lag.iloc[:0]
+if len(lag):
+    by_month = {mo: [names[c] for c in lag.index[lag == mo]] for mo in sorted(lag.dropna().unique(), reverse=True)}
+    detail = " ".join(f"Still on **{C._fmt_date(mo)}**: {', '.join(v)}." for mo, v in by_month.items())
+    st.warning(f"**{due:%B %Y} holdings are in for {len(codes) - len(lag)} of {len(codes)} {cat.lower()} funds.** {detail} "
+               "Holdings are read straight from each fund house's website where it allows automated downloads, and "
+               "otherwise from an open archive that has not updated since mid-November. They update automatically "
+               "once either source has the month; NAVs and returns are always current.", icon="⏳")
 
 # Per-fund snapshot from the latest disclosure: AUM, number of stocks, top-10 weight, cash
 snap = []
@@ -81,11 +90,12 @@ with tab_perf:
         b.index = [bench_code]
         b["name"] = f"📏 {bench_name} index"
         tbl = pd.concat([b, tbl])
+    tbl["held"] = pd.to_datetime(tbl.get("as_of")).dt.strftime("%b '%y") if "as_of" in tbl else None
     num_cols = ["aum_cr", "nav", *F.NAV_PERIODS, "n_stocks", "top10", "cash"]
     tbl[num_cols] = tbl[num_cols].apply(pd.to_numeric, errors="coerce").astype(float)
     tbl = C.as_pct_cols(tbl.reset_index(drop=True), list(F.NAV_PERIODS))
     st.dataframe(
-        tbl[["name", "aum_cr", "nav", *F.NAV_PERIODS, "n_stocks", "top10", "cash"]], hide_index=True,
+        tbl[["name", "held", "aum_cr", "nav", *F.NAV_PERIODS, "n_stocks", "top10", "cash"]], hide_index=True,
         height=36 * len(tbl) + 40,
         column_config={"name": st.column_config.TextColumn("Fund", width="medium"),
                        "aum_cr": st.column_config.NumberColumn("AUM ₹ cr", format="%,.0f",
@@ -95,7 +105,9 @@ with tab_perf:
                        "n_stocks": st.column_config.NumberColumn("Stocks", format="%d"),
                        "top10": st.column_config.NumberColumn("Top 10 %", format="%.1f%%",
                                                               help="Weight of the ten largest stock positions."),
-                       "cash": st.column_config.NumberColumn("Cash & debt %", format="%.1f%%")})
+                       "cash": st.column_config.NumberColumn("Cash & debt %", format="%.1f%%"),
+                       "held": st.column_config.TextColumn("Holdings", width="small", help="Month of the portfolio disclosure behind "
+                                                           "AUM, stocks, top-10 and cash.")})
     st.caption(f"Direct plan, growth option. 3Y / 5Y are annualised. 📏 = {names.get(bench_code, bench_name)}, a "
                "low-cost index fund used as the benchmark (it is after its own small expense ratio, like the funds).")
 
