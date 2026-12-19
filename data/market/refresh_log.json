@@ -1,0 +1,37 @@
+{
+  "prices": {
+    "last_refresh": "2026-12-19T09:16:37+00:00",
+    "status": "ok",
+    "detail": "681/681 symbols returned data; last date 2026-12-18"
+  },
+  "market_cap": {
+    "last_refresh": "2026-12-19T09:18:48+00:00",
+    "status": "ok",
+    "detail": "681/681 market caps"
+  },
+  "fundamentals": {
+    "last_refresh": "2026-12-19T09:18:48+00:00",
+    "status": "error",
+    "detail": "0 refreshed this run; 683 on file"
+  },
+  "nse_symbol_check": {
+    "last_refresh": "2026-12-19T09:16:35+00:00",
+    "status": "ok",
+    "detail": "0 tracked symbols not in NSE's latest bhavcopy"
+  },
+  "nse_fill": {
+    "last_refresh": "2026-12-17T18:36:14+00:00",
+    "status": "ok",
+    "detail": "2026-12-17: 681 stocks, 12 indices"
+  },
+  "isin_reference": {
+    "last_refresh": "2026-12-18T18:19:24+00:00",
+    "status": "ok",
+    "detail": "2658 NSE ISINs"
+  },
+  "funds": {
+    "last_refresh": "2026-12-19T09:19:53+00:00",
+    "status": "ok",
+    "detail": "NAV 47/47 (latest 2026-12-18); holdings as of 2026-11-30: 44/44 funds"
+  }
+}
